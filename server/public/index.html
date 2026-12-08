@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent</title>
+<style>
+  :root { color-scheme: light dark; --bd: #8884; --muted: #888; }
+  body { font: 15px system-ui, sans-serif; max-width: 820px; margin: 0 auto; padding: 16px; }
+  .row { display: flex; gap: 8px; margin-bottom: 8px; }
+  input, button, select { font: inherit; padding: 6px 10px; border: 1px solid var(--bd); border-radius: 6px; background: transparent; color: inherit; }
+  input { flex: 1; }
+  button { cursor: pointer; }
+  #log { border: 1px solid var(--bd); border-radius: 8px; padding: 12px; min-height: 320px; max-height: 60vh; overflow: auto; margin: 12px 0; }
+  .msg { margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
+  .user { font-weight: 600; }
+  .tool { font: 13px ui-monospace, monospace; color: var(--muted); }
+  .err { color: #c33; }
+  .approval { border: 1px solid #c90; border-radius: 6px; padding: 8px; margin: 8px 0; font: 13px ui-monospace, monospace; }
+  #status { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+  <h2>Agent</h2>
+  <div class="row">
+    <input id="path" placeholder="Project folder, e.g. C:\work\scratch-project">
+    <button id="open">Open project</button>
+  </div>
+  <div class="row">
+    <select id="sessions"></select>
+    <button id="new">New session</button>
+    <span id="status"></span>
+  </div>
+  <div id="log"></div>
+  <div class="row">
+    <input id="input" placeholder="Ask the agent to do something...">
+    <button id="send">Send</button>
+  </div>
+<script>
+const $ = (id) => document.getElementById(id);
+let project = null, session = null;
+
+const api = async (url, opts = {}) => {
+  const res = await fetch("/api" + url, { headers: { "Content-Type": "application/json" }, ...opts });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+};
+const add = (cls, text) => {
+  const d = document.createElement("div");
+  d.className = "msg " + cls; d.textContent = text;
+  $("log").appendChild(d); $("log").scrollTop = 1e9; return d;
+};
+
+async function loadSessions() {
+  const list = await api("/sessions?projectId=" + project.id);
+  $("sessions").innerHTML = list.map(s => `<option value="${s.id}">#${s.id} ${s.title}</option>`).join("");
+  if (list.length) await pickSession(list[0].id);
+}
+async function pickSession(id) {
+  session = Number(id); $("sessions").value = id; $("log").innerHTML = "";
+  for (const m of await api(`/sessions/${id}/messages`)) {
+    if (m.role === "user") add("user", "You: " + m.content);
+    else if (m.role === "assistant" && m.content) add("", m.content);
+    else if (m.role === "tool") add("tool", "result: " + (m.content || "").slice(0, 300));
+  }
+}
+$("open").onclick = async () => {
+  try { project = await api("/projects", { method: "POST", body: JSON.stringify({ rootPath: $("path").value }) });
+    $("status").textContent = project.root_path; await loadSessions(); } catch (e) { add("err", e.message); }
+};
+$("new").onclick = async () => {
+  if (!project) return add("err", "Open a project first");
+  const s = await api("/sessions", { method: "POST", body: JSON.stringify({ projectId: project.id }) });
+  await loadSessions(); await pickSession(s.id);
+};
+$("sessions").onchange = (e) => pickSession(e.target.value);
+
+function showApproval(d) {
+  const box = document.createElement("div"); box.className = "approval";
+  box.textContent = `Allow ${d.name}?\n${JSON.stringify(d.args, null, 2)}`;
+  for (const [label, allow] of [["Allow", true], ["Deny", false]]) {
+    const b = document.createElement("button"); b.textContent = label; b.style.margin = "6px 6px 0 0";
+    b.onclick = async () => { await api("/approvals/" + d.id, { method: "POST", body: JSON.stringify({ allow }) }); box.remove(); };
+    box.appendChild(document.createElement("br")); box.appendChild(b);
+  }
+  $("log").appendChild(box); $("log").scrollTop = 1e9;
+}
+
+async function send() {
+  const text = $("input").value.trim();
+  if (!text || !session) return add("err", "Open a project and a session first");
+  $("input").value = ""; add("user", "You: " + text);
+  const res = await fetch(`/api/sessions/${session}/messages`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text }),
+  });
+  if (!res.ok) return add("err", (await res.json()).error);
+  const reader = res.body.getReader(), dec = new TextDecoder(); let buf = "";
+  while (true) {
+    const { value, done } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i; while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      const type = /^event: (.*)$/m.exec(chunk)?.[1], data = JSON.parse(/^data: (.*)$/m.exec(chunk)?.[1] || "{}");
+      if (type === "assistant") add("", data.text);
+      else if (type === "tool_call") add("tool", `-> ${data.name} ${JSON.stringify(data.args).slice(0, 200)}`);
+      else if (type === "approval_required") showApproval(data);
+      else if (type === "tool_result") add("tool", `   ${data.status}: ${data.result.slice(0, 300)}`);
+      else if (type === "error") add("err", data.message);
+    }
+  }
+}
+$("send").onclick = send;
+$("input").onkeydown = (e) => { if (e.key === "Enter") send(); };
+</script>
+</body>
+</html>

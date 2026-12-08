@@ -1,0 +1,20 @@
+{
+  "name": "agent-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "dev": "node --watch --env-file=.env src/server.js",
+    "start": "node --env-file=.env src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "env-paths": "^4.0.0",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  }
+}
